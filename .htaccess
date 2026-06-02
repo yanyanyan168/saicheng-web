@@ -1,0 +1,10 @@
+Options -Indexes
+DirectoryIndex index.php index.html
+
+<FilesMatch "^(schema\.sql|README_部署说明\.md)$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+</IfModule>

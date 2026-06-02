@@ -1,0 +1,1 @@
+This package uses UTF-8 file contents. Chinese filenames were renamed to ASCII-safe names to avoid ZIP filename mojibake on Synology/Windows.

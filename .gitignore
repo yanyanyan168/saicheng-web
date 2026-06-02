@@ -1,0 +1,39 @@
+# 运行缓存 / 日志 / 临时文件
+runtime/
+*.log
+*.tmp
+*.cache
+
+# 锁文件
+*.lock
+
+# 备份文件
+*.bak
+*.old
+*.orig
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE / 编辑器
+.vscode/
+.idea/
+
+# 依赖目录
+node_modules/
+vendor/
+
+# uploads 中保留图片和安全文件，忽略大文件发布目录
+uploads/apk/
+uploads/docs/
+uploads/firmware/
+uploads/tools/
+
+# download 中保留页面源码，忽略实际下载资源
+download/apps/
+download/docs/
+download/firmware/
+download/projects/
+download/tools/
