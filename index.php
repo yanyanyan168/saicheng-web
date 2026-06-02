@@ -188,7 +188,7 @@ $active = 'home';
   </div>
 </section>
 
-<footer class="sc-footer"><div class="container-xl"><strong><?= e($title) ?></strong> · <?= e(sc_t('footer_portal')) ?> · <?= e(sc_t('footer_support')) ?><?php if (!sc_is_en()): ?> · <a class="text-reset" href="<?= e(admin_entry_url()) ?>"><?= e(sc_t('nav_admin')) ?></a><?php endif; ?></div></footer>
+<footer class="sc-footer"><div class="container-xl"><strong><?= e($title) ?></strong> · <?= e(sc_t('footer_portal')) ?> · <?= e(sc_t('footer_support')) ?></div></footer>
 
 </body>
 </html>

@@ -15,7 +15,6 @@ require_once __DIR__ . '/../includes/i18n.php';
       <a class="<?= ($active ?? '') === 'home' ? 'active' : '' ?>" href="<?= e(sc_url('/')) ?>"><?= e(sc_t('nav_home')) ?></a>
       <a class="<?= ($active ?? '') === 'download' ? 'active' : '' ?>" href="<?= e(sc_url('/download/')) ?>"><?= e(sc_t('nav_download')) ?></a>
       <a class="<?= ($active ?? '') === 'firmware' ? 'active' : '' ?>" href="<?= e(sc_url('/download/firmware.php')) ?>"><?= e(sc_t('nav_firmware')) ?></a>
-      <a href="/admin/"><?= e(sc_t('nav_admin')) ?></a>
     </nav>
   </div>
 </header>

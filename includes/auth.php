@@ -4,6 +4,17 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/functions.php';
 
+/*
+ * Admin authentication and access control.
+ *
+ * Migration design notes:
+ * 1. Admin accounts are stored in /data/admin_users.php, not hard-coded in PHP.
+ * 2. Passwords are stored with password_hash()/password_verify(); never store plain passwords.
+ * 3. Remote cloud deployment should protect the admin host with Cloudflare Zero Trust,
+ *    then use this application login as the second protection layer.
+ * 4. The public frontend must not expose the remote admin URL.
+ */
+
 if (session_status() !== PHP_SESSION_ACTIVE) {
     ini_set('session.use_strict_mode', '1');
     ini_set('session.cookie_httponly', '1');
@@ -28,8 +39,56 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 const ADMIN_LOGIN_WINDOW_SECONDS = 900;
 const ADMIN_LOGIN_MAX_ATTEMPTS = 8;
 const ADMIN_LOGIN_LOCK_SECONDS = 900;
-const ADMIN_ALLOWED_CIDRS = ['192.168.1.0/24', '127.0.0.1/32', '::1/128'];
-const ADMIN_TRUST_PROXY_CIDRS = ['127.0.0.1/32', '::1/128'];
+
+function admin_config(): array
+{
+    try {
+        return app_config();
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+function admin_allowed_cidrs(): array
+{
+    $cfg = admin_config();
+    $list = $cfg['admin_allowed_cidrs'] ?? ['192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '127.0.0.1/32', '::1/128'];
+    return is_array($list) ? array_values(array_filter(array_map('strval', $list))) : [];
+}
+
+function admin_trust_proxy_cidrs(): array
+{
+    $cfg = admin_config();
+    $list = $cfg['admin_trust_proxy_cidrs'] ?? ['127.0.0.1/32', '::1/128'];
+    return is_array($list) ? array_values(array_filter(array_map('strval', $list))) : [];
+}
+
+function admin_allowed_hosts(): array
+{
+    $cfg = admin_config();
+    $hosts = $cfg['admin_allowed_hosts'] ?? [];
+    if (!is_array($hosts)) {
+        $hosts = [$hosts];
+    }
+
+    $out = [];
+    foreach ($hosts as $host) {
+        $host = strtolower(trim((string)$host));
+        $host = preg_replace('#^https?://#i', '', $host);
+        $host = preg_replace('#/.*$#', '', $host);
+        $host = preg_replace('/:\d+$/', '', $host);
+        if ($host !== '') {
+            $out[$host] = true;
+        }
+    }
+    return array_keys($out);
+}
+
+function admin_request_host(): string
+{
+    $host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? '')));
+    return preg_replace('/:\d+$/', '', $host) ?: '';
+}
 
 function admin_client_ip(): string
 {
@@ -38,8 +97,8 @@ function admin_client_ip(): string
         return '0.0.0.0';
     }
 
-    // If request comes from trusted/local proxy or private network hop,
-    // prefer forwarded headers to recover real client IP.
+    // Only trust forwarded headers when the immediate peer is trusted or private.
+    // This avoids accepting fake X-Forwarded-For headers from the public Internet.
     if (admin_is_trusted_proxy($remote) || admin_is_private_or_loopback_ip($remote)) {
         $cf = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
         if (filter_var($cf, FILTER_VALIDATE_IP)) {
@@ -54,7 +113,6 @@ function admin_client_ip(): string
         $xff = trim((string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''));
         if ($xff !== '') {
             $parts = array_map('trim', explode(',', $xff));
-            // Walk from right to left to prefer proxy-appended entries.
             for ($i = count($parts) - 1; $i >= 0; $i--) {
                 $candidate = $parts[$i] ?? '';
                 if (filter_var($candidate, FILTER_VALIDATE_IP)) {
@@ -79,7 +137,6 @@ function ip_in_cidr(string $ip, string $cidr): bool
     $subnet = trim($subnet);
     $maskBits = (int)trim($maskBitsText);
 
-    // IPv6 quick path.
     if (str_contains($ip, ':') || str_contains($subnet, ':')) {
         if (!function_exists('inet_pton')) return false;
         $ipBin = @inet_pton($ip);
@@ -99,7 +156,6 @@ function ip_in_cidr(string $ip, string $cidr): bool
         return ((ord($ipBin[$bytes]) & $mask) === (ord($subnetBin[$bytes]) & $mask));
     }
 
-    // IPv4.
     $ipLong = ip2long($ip);
     $subnetLong = ip2long($subnet);
     if ($ipLong === false || $subnetLong === false || $maskBits < 0 || $maskBits > 32) {
@@ -111,7 +167,7 @@ function ip_in_cidr(string $ip, string $cidr): bool
 
 function admin_is_trusted_proxy(string $ip): bool
 {
-    foreach (ADMIN_TRUST_PROXY_CIDRS as $cidr) {
+    foreach (admin_trust_proxy_cidrs() as $cidr) {
         if (ip_in_cidr($ip, $cidr)) {
             return true;
         }
@@ -137,6 +193,26 @@ function admin_is_private_or_loopback_ip(string $ip): bool
         || ip_in_cidr($ip, 'fe80::/10');
 }
 
+function admin_is_lan_allowed(): bool
+{
+    $ip = admin_client_ip();
+    foreach (admin_allowed_cidrs() as $cidr) {
+        if (ip_in_cidr($ip, $cidr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function admin_is_allowed_host(): bool
+{
+    $host = admin_request_host();
+    if ($host === '') {
+        return false;
+    }
+    return in_array($host, admin_allowed_hosts(), true);
+}
+
 function admin_security_log(string $message): void
 {
     $dir = dirname(__DIR__) . '/runtime/security';
@@ -144,28 +220,39 @@ function admin_security_log(string $message): void
         @mkdir($dir, 0775, true);
     }
     $line = '[' . date('Y-m-d H:i:s') . '] ' . $message . PHP_EOL;
-    @file_put_contents($dir . '/admin-ip.log', $line, FILE_APPEND | LOCK_EX);
+    @file_put_contents($dir . '/admin-access.log', $line, FILE_APPEND | LOCK_EX);
 }
 
 function require_admin_network_access(): void
 {
     if (PHP_SAPI === 'cli') return;
+
+    $cfg = admin_config();
+    $mode = strtolower(trim((string)($cfg['admin_access_mode'] ?? 'lan_only')));
+    $host = admin_request_host();
     $ip = admin_client_ip();
-    $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
-    $cf = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
-    $xff = trim((string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''));
-    $xri = trim((string)($_SERVER['HTTP_X_REAL_IP'] ?? ''));
 
-    admin_security_log('admin_access_check ip=' . $ip . ' remote=' . $remote . ' cf=' . $cf . ' xri=' . $xri . ' xff=' . $xff);
+    // Migration-friendly access modes:
+    // local_only/lan_only : Synology/local deployment only.
+    // domain_only         : cloud deployment; only admin_allowed_hosts may reach /admin/.
+    // lan_or_domain       : transition mode.
+    // public_login        : temporary testing only; still requires username/password.
+    $allowed = match ($mode) {
+        'public_login' => true,
+        'domain_only', 'zero_trust' => admin_is_allowed_host(),
+        'lan_or_domain' => admin_is_lan_allowed() || admin_is_allowed_host(),
+        'local_only', 'lan_only' => admin_is_lan_allowed(),
+        default => admin_is_lan_allowed(),
+    };
 
-    foreach (ADMIN_ALLOWED_CIDRS as $cidr) {
-        if (ip_in_cidr($ip, $cidr)) {
-            return;
-        }
+    if ($allowed) {
+        return;
     }
+
+    admin_security_log('blocked mode=' . $mode . ' host=' . $host . ' ip=' . $ip . ' uri=' . (string)($_SERVER['REQUEST_URI'] ?? ''));
     http_response_code(403);
     header('Content-Type: text/plain; charset=utf-8');
-    exit('Access denied: admin is only available from LAN.');
+    exit('Access denied: admin access is not allowed from this host or network.');
 }
 
 require_admin_network_access();
@@ -262,6 +349,22 @@ function admin_login_clear_fail(string $username, string $ip): void
     }
 }
 
+function admin_normalize_user(?array $user): ?array
+{
+    if (!$user) return null;
+    $username = (string)($user['username'] ?? '');
+    $user['id'] = (int)($user['id'] ?? 0);
+    $user['username'] = $username;
+    $user['display_name'] = (string)(($user['display_name'] ?? '') ?: $username);
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    $user['role'] = in_array($role, ['admin', 'staff'], true) ? $role : 'admin';
+    $user['is_enabled'] = (int)($user['is_enabled'] ?? 1) === 1 ? 1 : 0;
+    $user['last_login_at'] = (string)($user['last_login_at'] ?? '');
+    $user['created_at'] = (string)($user['created_at'] ?? '');
+    $user['updated_at'] = (string)($user['updated_at'] ?? '');
+    return $user;
+}
+
 function current_admin(): ?array
 {
     if (empty($_SESSION['admin_id'])) return null;
@@ -271,13 +374,33 @@ function current_admin(): ?array
         admin_logout();
         return null;
     }
-    return db_fetch_one('SELECT id, username FROM admin_users WHERE id = ?', [(int)$_SESSION['admin_id']]);
+    $user = admin_normalize_user(db_fetch_one('SELECT * FROM admin_users WHERE id = ?', [(int)$_SESSION['admin_id']]));
+    if (!$user || (int)$user['is_enabled'] !== 1) {
+        admin_logout();
+        return null;
+    }
+    return $user;
 }
 
 function require_login(): void
 {
     if (!current_admin()) {
         redirect('/admin/login.php');
+    }
+}
+
+function admin_is_role(string $role): bool
+{
+    $user = current_admin();
+    return $user && (string)$user['role'] === $role;
+}
+
+function require_admin_role(string $role = 'admin'): void
+{
+    require_login();
+    if (!admin_is_role($role)) {
+        http_response_code(403);
+        exit('Access denied: administrator role required.');
     }
 }
 
@@ -288,19 +411,26 @@ function admin_login(string $username, string $password): bool
 
     $retryAfter = null;
     if (admin_login_is_locked($username, $ip, $retryAfter)) {
-        $wait = max(1, (int)ceil(((int)$retryAfter) / 60));
-        admin_login_set_error('Too many failed attempts. Please try again later.');
+        admin_login_set_error('登录失败次数过多，请稍后再试。');
         return false;
     }
 
-    $user = db_fetch_one('SELECT * FROM admin_users WHERE username = ?', [$username]);
-    if (!$user || !password_verify($password, $user['password_hash'])) {
+    $user = admin_normalize_user(db_fetch_one('SELECT * FROM admin_users WHERE username = ?', [$username]));
+    if (!$user || !password_verify($password, (string)$user['password_hash'])) {
         admin_login_record_fail($username, $ip);
-        admin_login_set_error('Invalid username or password.');
+        admin_login_set_error('账号或密码错误。');
+        return false;
+    }
+
+    if ((int)$user['is_enabled'] !== 1) {
+        admin_login_record_fail($username, $ip);
+        admin_login_set_error('该账号已停用，请联系管理员。');
         return false;
     }
 
     admin_login_clear_fail($username, $ip);
+    db_exec('UPDATE admin_users SET last_login_at=? WHERE id=?', [date('Y-m-d H:i:s'), (int)$user['id']]);
+
     session_regenerate_id(true);
     $_SESSION['admin_id'] = (int)$user['id'];
     $_SESSION['admin_name'] = $user['username'];
@@ -318,4 +448,3 @@ function admin_logout(): void
     }
     session_destroy();
 }
-

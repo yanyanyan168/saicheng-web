@@ -59,7 +59,12 @@ function store_default_rows(string $table): array
                 'username' => 'admin',
                 // Default password: admin123. Change this after first login if you keep this account.
                 'password_hash' => '$2y$12$MEKAiEUG94C7yGoFu8vjS.EpXFlZL8.9aa6Uh172jUZDS5BT42X9W',
+                'display_name' => '系统管理员',
+                'role' => 'admin',
+                'is_enabled' => 1,
+                'last_login_at' => '',
                 'created_at' => $now,
+                'updated_at' => $now,
             ],
         ],
         'site_settings' => [
@@ -288,7 +293,7 @@ function store_normalize_row(string $table, array $row): array
 {
     $now = store_now();
     $defs = [
-        'admin_users' => ['id'=>0,'username'=>'','password_hash'=>'','created_at'=>$now],
+        'admin_users' => ['id'=>0,'username'=>'','password_hash'=>'','display_name'=>'','role'=>'staff','is_enabled'=>1,'last_login_at'=>'','created_at'=>$now,'updated_at'=>$now],
         'site_settings' => ['setting_key'=>'','setting_value'=>''],
         'projects' => ['id'=>0,'project_code'=>'','project_name'=>'','description'=>'','icon_text'=>'','logo_url'=>'','sort_order'=>0,'is_enabled'=>1,'created_at'=>$now,'updated_at'=>$now],
         'download_items' => ['id'=>0,'title'=>'','category'=>'tools','project_code'=>'Common','product'=>'','version'=>'','file_url'=>'','file_size'=>'','description'=>'','tags'=>'','sort_order'=>0,'is_enabled'=>1,'created_at'=>$now,'updated_at'=>$now],
@@ -582,6 +587,21 @@ function db_exec(string $sql, array $params = []): bool
             store_write_rows('projects', $rows);
         }
         return $changed;
+    }
+
+    // Admin account table support.
+    // Keep this generic so the migration branch can add role/display_name/is_enabled without changing callers again.
+    if (preg_match('/^INSERT\s+INTO\s+admin_users\s*\(([^)]+)\)/i', $sqlTrim, $m)) {
+        $cols = array_map(static fn($c) => trim($c, " `\t\r\n"), explode(',', $m[1]));
+        return store_insert('admin_users', array_combine($cols, $params) ?: []);
+    }
+    if (preg_match('/^UPDATE\s+admin_users\s+SET\s+(.+?)\s+WHERE\s+id\s*=\s*\?/is', $sqlTrim, $m)) {
+        $cols = [];
+        foreach (explode(',', $m[1]) as $assign) {
+            if (preg_match('/`?([A-Za-z0-9_]+)`?\s*=/', $assign, $mm)) $cols[] = $mm[1];
+        }
+        $id = (int)end($params);
+        return store_update_by_id('admin_users', $id, array_combine($cols, array_slice($params, 0, count($cols))) ?: []);
     }
 
     if (preg_match('/^INSERT\s+INTO\s+download_items\s*\(([^)]+)\)/i', $sqlTrim, $m)) {

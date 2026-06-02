@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/auth.php';
 $flash = flash_get();
+$currentAdmin = current_admin();
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -26,8 +27,11 @@ $flash = flash_get();
     <a href="/admin/news.php">&#20844;&#21578;&#31649;&#29702;</a>
     <a href="/admin/blog.php">技术文章</a>
     <a href="/admin/settings.php">&#31449;&#28857;&#35774;&#32622;</a>
+    <?php if ($currentAdmin && ($currentAdmin['role'] ?? '') === 'admin'): ?>
+      <a href="/admin/users.php">账号管理</a>
+    <?php endif; ?>
     <a href="/" target="_blank">&#25171;&#24320;&#39318;&#39029;</a>
-    <a href="/admin/logout.php">&#36864;&#20986;</a>
+    <a href="/admin/logout.php">退出<?= $currentAdmin ? '（' . e((string)($currentAdmin['display_name'] ?: $currentAdmin['username'])) . '）' : '' ?></a>
   </nav>
 </header>
 <main class="wrap">
